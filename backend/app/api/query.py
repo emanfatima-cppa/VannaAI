@@ -129,8 +129,6 @@ async def fetch_db_user_history(
         limit=limit,
         instance_key=instance_key,
     )
-
-
 @router.delete("/user-history")
 async def clear_db_user_history(
     instance_key: str = None,

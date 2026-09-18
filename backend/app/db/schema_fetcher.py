@@ -2,6 +2,7 @@
 import logging
 from sqlalchemy import text
 from app.db.connection_manager import get_connection, INSTANCE_META
+from app.services.vanna_service import CDXP_ALLOWED_TABLES, POP_ALLOWED_TABLES
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,8 @@ def _fetch_ddl_sqlserver(instance_key: str) -> list[str]:
 
     ddl_statements = []
     for schema, table in tables:
+        if instance_key == "it_cdxp" and table not in CDXP_ALLOWED_TABLES:
+            continue
         cursor.execute("""
             SELECT
                 c.COLUMN_NAME,
@@ -103,6 +106,8 @@ def _fetch_fk_sqlserver(instance_key: str) -> list[str]:
     docs = []
     for row in rows:
         _, parent_table, parent_col, ref_table, ref_col = row
+        if instance_key == "it_cdxp" and (parent_table not in CDXP_ALLOWED_TABLES or ref_table not in CDXP_ALLOWED_TABLES):
+            continue
         docs.append(
             f"The column [{parent_table}].[{parent_col}] references [{ref_table}].[{ref_col}]."
         )
@@ -126,6 +131,8 @@ def _fetch_ddl_oracle(instance_key: str) -> list[str]:
         tables = cursor.fetchall()
 
         for owner, table in tables:
+            if instance_key == "it_pop" and table.upper() not in POP_ALLOWED_TABLES:
+                continue
             cursor.execute("""
                 SELECT COLUMN_NAME, DATA_TYPE, DATA_LENGTH, DATA_PRECISION, DATA_SCALE, NULLABLE
                 FROM ALL_TAB_COLUMNS
@@ -184,6 +191,8 @@ def _fetch_fk_oracle(instance_key: str) -> list[str]:
         rows = cursor.fetchall()
         for row in rows:
             p_owner, parent_table, parent_col, r_owner, ref_table, ref_col = row
+            if instance_key == "it_pop" and (parent_table.upper() not in POP_ALLOWED_TABLES or ref_table.upper() not in POP_ALLOWED_TABLES):
+                continue
             docs.append(
                 f"The column {p_owner}.{parent_table}.{parent_col} references {r_owner}.{ref_table}.{ref_col}."
             )

@@ -1,4 +1,13 @@
 """app/main.py – FastAPI entry point."""
+import sys
+import io
+
+# Force UTF-8 encoding on standard output/error to prevent Windows cp1252 print crashes
+if hasattr(sys.stdout, "buffer"):
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "buffer"):
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

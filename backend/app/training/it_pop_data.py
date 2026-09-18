@@ -15,7 +15,10 @@ IT_POP_TRAINING: dict = {
         - Strict Column-Existence Filtering Principle: Apply default domain filters ONLY IF the corresponding column exists in the queried table. If the column is present, the filter MUST be applied. If the column is absent from the target table, omit that filter:
         - Fuel Type Filter: Extract ONLY standalone Coal fuel type (FUEL_TYPE = 'Coal') whenever target table contains FUEL_TYPE column. Do NOT include hybrid fuel types like Coal and Bagasse in any case.
         - Invoice Category Filter: Extract ONLY Monthly and Hourly invoices (INV_CATEGORY IN ('Monthly', 'Hourly')) whenever target table contains INV_CATEGORY column. If absent, omit this filter.
+        - Invoice Type Filter: Extract ONLY EPP invoices (INV_TYPE = 'EPP' or INVOICE_TYPE = 'EPP') whenever target table contains INV_TYPE or INVOICE_TYPE. If absent, omit this filter.
+        - Invoice Sub-Type Filter: Extract ONLY EPP invoices (INV_SUB_TYPE = 'EPP') whenever target table contains INV_SUB_TYPE. If absent, omit this filter. Apply both filters when both columns are present.
         - Approval Status Filter: Apply (UPPER(APPROVAL_STATUS) LIKE '%APPROV%' OR APPROVAL_STATUS = 'Approved' OR UPPER(APPROVAL_STATUS) LIKE '%INCOMPLETE%' OR APPROVAL_STATUS = 'Incomplete') filter BY DEFAULT ONLY when querying the PPA table (CPPA_POP_PPA_DATA_ALL_T). For the Verified table (CPPA_POP_VERIFIED_DATA_ALL_T) and Unverified/Pending table (CPPA_NOT_VERIFIED_ALERT_T), filter by status ONLY if the user explicitly asks for a specific status.
+        - Hourly Data & Approval Hierarchy Join Rule: Whenever querying for any hourly data (using CPPA_POP_INV_HOURLY_DATA_T) or approval workflow / invoice hierarchy (using CPPA_POP_APPROVAL_HISTORY_T), ALWAYS JOIN the target table with CPPA_POP_VERIFIED_DATA_ALL_T on the INV_HEADER_ID column and apply standard verified domain filters on CPPA_POP_VERIFIED_DATA_ALL_T: FUEL_TYPE = 'Coal', INV_CATEGORY IN ('Monthly', 'Hourly'), INV_TYPE = 'EPP', and INV_SUB_TYPE = 'EPP'.
         - Deduplication & Multi-Row Aggregation Handling: Tables in POP often contain multiple rows per invoice where invoice-level, header-level, or general column attributes/amounts are repeated across duplicate rows for the same invoice or entity. Whenever querying, listing, or summing repeated header/invoice-level values (e.g., total verified value of a period, invoice, or entity), ensure duplicate values per invoice are NOT repeatedly summed across duplicate rows. Always apply SELECT DISTINCT, subquery deduplication, or appropriate grouping so that values for the same invoice/entity are counted or displayed only once. When listing limited records (e.g. 'list 5 invoices'), ensure SELECT DISTINCT is applied so that exactly N distinct/unique entities are returned (e.g. SELECT DISTINCT ... FETCH FIRST n ROWS ONLY).
         - Component Inclusion Filter (INC_IN_TOT): When a user asks a generic question (e.g., generic total verified, verified, claimed values, or component totals in general), apply ONLY the YES flag filter (INC_IN_TOT = 'YES'). However, whenever an EXACT specific component name is mentioned in the query (e.g., 'FCC Amount', 'VO&M Amount', 'Fuel Price', 'NEO (kWh)', or any specific component name), do NOT apply any INC_IN_TOT filter — include and show both 'YES' and 'NO' rows for that component (omit the INC_IN_TOT filter).
         - Component Name Selection & Priority: When asked for a component name or when an overall question involves a component name, check STANDARD_COMP_NAME (or STANDARD_COMPONENT_NAME) first. If the component name mentioned by the user matches a value in STANDARD_COMP_NAME, filter using STANDARD_COMP_NAME. If the component name does NOT match STANDARD_COMP_NAME, fall back to matching and filtering on COMP_NAME. In target tables containing STANDARD_COMP_NAME (e.g., CPPA_POP_VERIFIED_DATA_ALL_T), prefer SELECTing STANDARD_COMP_NAME (or fallback to COMP_NAME).
@@ -33,6 +36,7 @@ IT_POP_TRAINING: dict = {
           EPTL          → Engro Powergen Thar (Pvt) Limited
           HSREL         → Huaneng Shandong Ruyi Energy (Pvt) Ltd
           LPGCL         → Lakhra Power Generation Company Limited-(Genco-4)
+          PQEPC         → Port Qasim Electric Power Company (Pvt.) Limited
           LEPCL         → Lucky Electric Power Company Limited
           TNPTL         → ThalNova Power Thar (Pvt.) Ltd
           TCB1 or TCB-1 → Thar Coal Block-1 Power Generation Company (Pvt) Limited
@@ -40,11 +44,33 @@ IT_POP_TRAINING: dict = {
         Note: Use the exact full name in SQL filters (e.g., IPP_NAME = 'Engro Powergen Thar (Pvt) Limited').
         """,
 
-        # ── Table: CPPA_POP_PPA_DATA_ALL_T ───────────────────────────────────
+        # ── Energy Payment (EPP) Invoice Component Naming Conventions ───────
+        """
+        Component mapping and naming conventions for Energy Payment (EPP) invoices (NON-EXHAUSTIVE):
+        Users may use short forms, full names, or alternate naming conventions when asking questions.
+        This table provides a mapping guide for common synonyms/aliases to standard DB component names:
+
+        DB Component Short Name  │ Naming Conventions / Full Names
+        ─────────────────────────┼──────────────────────────────────────────────────────────
+        K.H Amount               │ plac / heat rate correction factor / Kl / Kh
+        D.H Amount               │ annual heat rate degradation / heat rate degradation / DH
+        NEO [kWh]                │ verified neo / verified generation / verified energy / verified kWh / NEO
+        Available Capacity (KW)  │ verified capacity / verified available capacity / available capacity
+        FCC Amount               │ fuel cost / Rs / kWh / FCC
+        Ash Disposal Amount      │ Ash Disposal / ash disposal rate
+        Lime stone Amount        │ Lime stone / lime stone rate
+        VO&ML Amount             │ VOM / variable payment / variable O&M / VO&ML Rate
+        Fixed FCC Amount         │ fixed payment / fixed variable payment / fixed variable cost / Fixed FCC rate
+        pwf                      │ period weighing factor
+
+        CRITICAL NON-RESTRICTION RULE: This list is a non-exhaustive guide for synonym mapping. DO NOT restrict component queries to only these 10 components. Users can ask for ANY component present in the database. For ANY component requested by the user, ALWAYS filter and match on STANDARD_COMP_NAME first; if no match is found, fall back to matching on COMP_NAME.
+        """,
+
+        # ── Table: CPPA_POP_PPA_DATA_ALL_T ─────────────────────────────────── 
         """
         CPPA_POP_PPA_DATA_ALL_T — Master Table for Power Purchase Agreements (PPA).
         This table contains comprehensive master data for Power Purchase Agreements (PPA) agreed between CPPA and Independent Power Producers (IPPs). 
-        Extract PPA data for Coal fuel type (FUEL_TYPE = 'Coal'). Include records with APPROVAL_STATUS as 'Approved' or 'Incomplete' by default: (UPPER(APPROVAL_STATUS) LIKE '%APPROV%' OR APPROVAL_STATUS = 'Approved' OR UPPER(APPROVAL_STATUS) LIKE '%INCOMPLETE%' OR APPROVAL_STATUS = 'Incomplete').
+        Extract PPA data for Coal fuel type (FUEL_TYPE = 'Coal') and EPP invoice type (INVOICE_TYPE = 'EPP'). Include records with APPROVAL_STATUS as 'Approved' or 'Incomplete' by default: (UPPER(APPROVAL_STATUS) LIKE '%APPROV%' OR APPROVAL_STATUS = 'Approved' OR UPPER(APPROVAL_STATUS) LIKE '%INCOMPLETE%' OR APPROVAL_STATUS = 'Incomplete').
         It holds contract terms, policy descriptions, capacity limits (Contracted & Dependable MW), agreement dates, effective periods, interest rate calculations, block structures, fuel types, tariff components (component names, types, zones, values, formulas, units), claim portal & diary/invoice flags, and audit metadata.
 
         Key columns:
@@ -100,7 +126,7 @@ IT_POP_TRAINING: dict = {
         - Rejected Invoices (e.g. "rejected invoices", "invoices rejected", "how many invoices were rejected", "Invoice Reject")
         - Pending / Inprocess / Incomplete Invoices (e.g. "pending invoices", "inprocess invoices", "incomplete invoices", "unverified items", "pending days", "on desk")
         - Workflow statuses ('Diary Approved', 'Diary Incomplete', 'Invoice Inprocess', 'Invoice Incomplete', 'Invoice', 'Invoice Reject').
-        Extract and query ONLY for Coal fuel IPPs (join with CPPA_POP_PPA_DATA_ALL_T on IPP_NAME for FUEL_TYPE if needed) and Monthly & Hourly invoices.
+        Extract and query ONLY for Coal fuel IPPs (ALWAYS join CPPA_NOT_VERIFIED_ALERT_T with CPPA_POP_PPA_DATA_ALL_T on UPPER(n.IPP_NAME) = UPPER(p.IPP_NAME) to filter and select ONLY Coal fuel type IPPs where p.FUEL_TYPE = 'Coal') and EPP invoices (INV_TYPE = 'EPP'). Note: This table does NOT contain INV_CATEGORY column, so omit INV_CATEGORY filtering completely.
 
         Synonyms for unverified/pending/rejected invoices: rejected invoice, invoices rejected, invoice reject, not verified, unverified alert, pending invoice, inprocess invoice, incomplete invoice
 
@@ -128,13 +154,14 @@ IT_POP_TRAINING: dict = {
         """
         CPPA_POP_VERIFIED_DATA_ALL_T — Table for Fully Verified & Approved Invoices.
         Primary and default table to query whenever asking about verified invoices in general, top invoices, total verified values, approved invoice totals, or complete verified invoice details. 
-        Extract ONLY data for Coal fuel type (FUEL_TYPE = 'Coal') and Monthly & Hourly FORM/INVOICE.
+        Extract ONLY data for Coal fuel type (FUEL_TYPE = 'Coal'), EPP invoice type and sub-type (INV_TYPE = 'EPP' and INV_SUB_TYPE = 'EPP'), and Monthly & Hourly FORM/INVOICE.
         Contains comprehensive information regarding verified invoices at all hierarchy levels (Plant ➔ Site ➔ Fuel ➔ Invoice Type ➔ Block ➔ Component level). Includes standard invoice components stored in LEV_COMP (e.g., 'VO&M Rate', 'FCC Rate', 'Fuel Price', 'Dependable Capacity (MW)', 'VO&M Amount', 'FCC Amount', 'NEO (kWh)', etc.).
         CRITICAL TABLE SELECTION RULE: This table contains ONLY approved/verified invoices. NEVER query this table for rejected invoices, pending invoices, or unverified workflow statuses! Whenever asked about rejected or pending invoices, ALWAYS query CPPA_NOT_VERIFIED_ALERT_T instead.
 
         Synonyms for verified invoices: invoice, invoices, top invoices, verified invoice, approved invoice, verified amount, billing details
 
         Key columns:
+        - INV_HEADER_ID          : Unique invoice header identifier used to join with CPPA_POP_INV_HOURLY_DATA_T and CPPA_POP_APPROVAL_HISTORY_T
         - IPP_NAME               : Name of the IPP vendor / power producer
         - IPP_SITE               : Vendor plant site name
         - IS_HISTORICAL          : Indicator showing if invoice is historical ('Y' - before ERP) or non-historical (after ERP)
@@ -211,32 +238,68 @@ IT_POP_TRAINING: dict = {
         - REF_INVOICE_NO / REF_INVOICE_NUMBER : Reference invoice number. Used when an invoice (e.g., Invoice A) is already PAID, and subsequently a new differential/adjustment invoice (e.g., Invoice B) is generated due to tariff/rate changes by NEPRA; Invoice A is referenced in Invoice B.
         - REF_BILLING_MONTH      : Billing month of the referenced paid invoice (e.g., MAY-2026) indicating the original service/consumption period of the reference invoice.
         """,
+
+        # ── Table: CPPA_POP_APPROVAL_HISTORY_T ─────────────────────────────
+        """
+        CPPA_POP_APPROVAL_HISTORY_T — Approval History Table for POP Invoices.
+        This table contains the approval workflow and hierarchy details for invoices.
+        JOIN RULE: When user asks for approval workflow or hierarchy of invoices, query CPPA_POP_APPROVAL_HISTORY_T JOINED with CPPA_POP_VERIFIED_DATA_ALL_T on the INV_HEADER_ID column, and apply standard verified domain filters on CPPA_POP_VERIFIED_DATA_ALL_T: FUEL_TYPE = 'Coal', INV_CATEGORY IN ('Monthly', 'Hourly'), INV_TYPE = 'EPP', and INV_SUB_TYPE = 'EPP'.
+
+        Key columns:
+        - INV_HEADER_ID          : Foreign key linking to CPPA_POP_VERIFIED_DATA_ALL_T.INV_HEADER_ID
+        - VENDOR_NAME            : Name of the IPP vendor / power producer
+        - VENDOR_SITE_CODE       : Vendor plant site code / location
+        - DOCUMENT_NO            : Document number representing the invoice number
+        - BILLING_MONTH          : Billing month (e.g., MAY-2026) representing the billing cycle/consumption period for which the bill is generated
+        - INV_PERIOD_FRM         : Invoice effective start date (billing period from date)
+        - INV_PERIOD_TO          : Invoice effective end date (billing period to date)
+        - GL_DATE                : General Ledger / Accounting date for invoice claim/verification
+        - RECIPIENT_ROLE         : Name of the person who responded, or the pending recipient required to respond if the notification is still open(if End Date is null ).
+        - USER_DEP               : Department of the recipient / user holding the notification
+        - USER_JOB               : Position / job designation of the recipient user
+        - BEGIN_DATE             : Timestamp / date when the notification arrived
+        - END_DATE               : Timestamp / date when the notification ended / completed
+        - INV_TYPE               : Type of invoice submitted (e.g., EPP)
+        - APPROVAL_STATUS        : Overall approval status of the invoice (e.g., 'Cancelled', 'Incomplete', 'Inprocess', 'Approved')
+        - FORM_NAME              : Workflow / approval form type indicating whether the record is related to 'Diary' or 'Invoice'
+        - TOT_EXC_GST_CL         : Total invoice claim value by IPP
+        - TOT_EXC_GST            : Total invoice value verified by CPPA
+        - DIFF_EXC_GST           : Difference between total claimed value (TOT_EXC_GST_CL) and CPPA verified value (TOT_EXC_GST)
+        - APPROVAL_STATUS_TECH   : Approval status for invoices sent to the Technical department (Possible values: 'Approved', 'Cancelled',’Inprocess’, '(null)')
+        - INVOICE_CREATION_DATE  : Timestamp / date when the invoice was created
+        """,
+
+        # ── Table: CPPA_POP_INV_HOURLY_DATA_T ──────────────────────────────
+        """
+        CPPA_POP_INV_HOURLY_DATA_T — Hourly Invoice Data Table for Purchase of Power (POP).
+        This table contains hourly invoice details generated for invoices on an hourly basis.
+        JOIN RULE: When user asks for any type of hourly data, query CPPA_POP_INV_HOURLY_DATA_T JOINED with CPPA_POP_VERIFIED_DATA_ALL_T on the INV_HEADER_ID column, and apply standard verified domain filters on CPPA_POP_VERIFIED_DATA_ALL_T: FUEL_TYPE = 'Coal', INV_CATEGORY IN ('Monthly', 'Hourly'), INV_TYPE = 'EPP', and INV_SUB_TYPE = 'EPP'.
+
+        Key columns:
+        - INV_HEADER_ID          : Foreign key linking to CPPA_POP_VERIFIED_DATA_ALL_T.INV_HEADER_ID
+        - INVOICE_NO             : Unique identifier for the invoice (FROM ERP)
+        - DIARY_NO               : Internal CPPA diary tracking number
+        - INV_TYPE               : Type of invoice submitted (e.g., EPP)
+        - BILLING_MONTH          : Billing month (e.g., MAY-2026) representing the billing cycle/consumption period for which the bill is generated
+        - INV_PERIOD_FRM         : Invoice effective start date (billing period from date)
+        - INV_PERIOD_TO          : Invoice effective end date (billing period to date)
+        - APPROVAL_STATUS        : Workflow approval status of the invoice
+        - FUEL_TYPE              : Source of energy/fuel that the plant uses to produce electricity (e.g., Coal)
+        - COL_ENTITY_LABLE       : Component name (simple component name or prefixed format like 'Company: Component Name', e.g., 'CPPA: Principal Amount')
+        - DATE_COL               : Date for which the hourly data is recorded
+        - HOUR_NO                : Hour number representing the specific hour of the day (e.g., 1 for 1st hour, 4 for 4th hour up to 24)
+        - COMP_VALUE             : Value for the component
+        """,
     ],
-    # "qa_pairs": [
-    #     {
-    #         "question": "For each power producer, how many of their invoices were Rejected and what fuel type do they use?",
-    #         "sql": "SELECT n.IPP_NAME, p.FUEL_TYPE, COUNT(DISTINCT n.INVOICE_NO) AS REJECTED_INVOICE_COUNT FROM CPPA_NOT_VERIFIED_ALERT_T n JOIN CPPA_POP_PPA_DATA_ALL_T p ON UPPER(n.IPP_NAME) = UPPER(p.IPP_NAME) WHERE (UPPER(p.FUEL_TYPE) = 'COAL' OR LOWER(p.FUEL_TYPE) = 'coal' OR p.FUEL_TYPE = 'Coal') AND (UPPER(n.INV_TYPE) = 'EPP' OR LOWER(n.INV_TYPE) = 'epp' OR n.INV_TYPE = 'EPP') AND (UPPER(n.APPROVAL_STATUS) LIKE '%REJECT%' OR n.APPROVAL_STATUS = 'Invoice Reject') GROUP BY n.IPP_NAME, p.FUEL_TYPE ORDER BY n.IPP_NAME;"
-    #     },
-    #     {
-    #         "question": "Show all rejected invoices for IPPs",
-    #         "sql": "SELECT IPP_NAME, IPP_SITE, INVOICE_NO, REC_INV_AMOUNT, RECEIVING_DATE, APPROVAL_STATUS, ON_DESK FROM CPPA_NOT_VERIFIED_ALERT_T WHERE (UPPER(INV_TYPE) = 'EPP' OR LOWER(INV_TYPE) = 'epp' OR INV_TYPE = 'EPP') AND (UPPER(APPROVAL_STATUS) LIKE '%REJECT%' OR APPROVAL_STATUS = 'Invoice Reject');"
-    #     },
-    #     {
-    #         "question": "Which invoice is most delayed",
-    #         "sql": "SELECT IPP_NAME, IPP_SITE, INVOICE_NO, BILLING_MONTH, GL_DATE_VR, NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) AS DUE_DATE, (TRUNC(GL_DATE_VR) - TRUNC(NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE))) AS DELAY_DAYS, TOTAL_VERIFIED_VALUE FROM CPPA_POP_VERIFIED_DATA_ALL_T WHERE (UPPER(FUEL_TYPE) = 'COAL' OR LOWER(FUEL_TYPE) = 'coal' OR FUEL_TYPE = 'Coal') AND (UPPER(INV_TYPE) = 'EPP' OR LOWER(INV_TYPE) = 'epp' OR INV_TYPE = 'EPP') AND (UPPER(INV_CATEGORY) IN ('MONTHLY', 'HOURLY') OR LOWER(INV_CATEGORY) IN ('monthly', 'hourly') OR INV_CATEGORY IN ('Monthly', 'Hourly')) AND NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) IS NOT NULL AND GL_DATE_VR IS NOT NULL ORDER BY (TRUNC(GL_DATE_VR) - TRUNC(NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE))) DESC FETCH FIRST 1 ROWS ONLY;"
-    #     },
-    #     {
-    #         "question": "Please tell me the total verified value of EPP Invoices of Engro",
-    #         "sql": "SELECT SUM(TOTAL_VERIFIED_VALUE) AS TOTAL_VERIFIED_VALUE FROM CPPA_POP_VERIFIED_DATA_ALL_T WHERE (UPPER(FUEL_TYPE) = 'COAL' OR LOWER(FUEL_TYPE) = 'coal' OR FUEL_TYPE = 'Coal') AND (UPPER(INV_TYPE) = 'EPP' OR LOWER(INV_TYPE) = 'epp' OR INV_TYPE = 'EPP') AND (UPPER(INV_CATEGORY) IN ('MONTHLY', 'HOURLY') OR LOWER(INV_CATEGORY) IN ('monthly', 'hourly') OR INV_CATEGORY IN ('Monthly', 'Hourly')) AND (UPPER(IPP_NAME) LIKE '%ENGRO%' OR LOWER(IPP_NAME) LIKE '%engro%');"
-    #     },
-    #     {
-    #         "question": "Show all verified EPP invoices for Coal IPPs",
-    #         "sql": "SELECT IPP_NAME, INVOICE_NO, BILLING_MONTH, INV_CATEGORY, TOTAL_CLAIMED_VALUE, TOTAL_VERIFIED_VALUE FROM CPPA_POP_VERIFIED_DATA_ALL_T WHERE (UPPER(FUEL_TYPE) = 'COAL' OR LOWER(FUEL_TYPE) = 'coal' OR FUEL_TYPE = 'Coal') AND (UPPER(INV_TYPE) = 'EPP' OR LOWER(INV_TYPE) = 'epp' OR INV_TYPE = 'EPP') AND (UPPER(INV_CATEGORY) IN ('MONTHLY', 'HOURLY') OR LOWER(INV_CATEGORY) IN ('monthly', 'hourly') OR INV_CATEGORY IN ('Monthly', 'Hourly'));"
-    #     },
-    #     {
-    #         "question": "Show total verified value by IPP vendor for EPP Coal invoices",
-    #         "sql": "SELECT IPP_NAME, SUM(TOTAL_VERIFIED_VALUE) AS TOTAL_VERIFIED_VALUE FROM CPPA_POP_VERIFIED_DATA_ALL_T WHERE (UPPER(FUEL_TYPE) = 'COAL' OR LOWER(FUEL_TYPE) = 'coal' OR FUEL_TYPE = 'Coal') AND (UPPER(INV_TYPE) = 'EPP' OR LOWER(INV_TYPE) = 'epp' OR INV_TYPE = 'EPP') AND (UPPER(INV_CATEGORY) IN ('MONTHLY', 'HOURLY') OR LOWER(INV_CATEGORY) IN ('monthly', 'hourly') OR INV_CATEGORY IN ('Monthly', 'Hourly')) GROUP BY IPP_NAME ORDER BY TOTAL_VERIFIED_VALUE DESC;"
-    #     }
-    # ],
+    "qa_pairs": [
+        {
+            "question": "list all ipps",
+            "sql": "SELECT DISTINCT p.IPP_NAME, p.IPP_SITE, p.POWER_POLICY, p.CONTRACTED_CAPACITY, p.DEPENDABLE_CAPACITY, p.FUEL_TYPE FROM CPPA_POP_PPA_DATA_ALL_T p WHERE (UPPER(p.FUEL_TYPE) = 'COAL' OR p.FUEL_TYPE = 'Coal') AND (UPPER(p.INVOICE_TYPE) = 'EPP' OR p.INVOICE_TYPE = 'EPP') AND (UPPER(p.APPROVAL_STATUS) LIKE '%APPROV%' OR p.APPROVAL_STATUS = 'Approved' OR UPPER(p.APPROVAL_STATUS) LIKE '%INCOMPLETE%' OR p.APPROVAL_STATUS = 'Incomplete') ORDER BY p.IPP_NAME;"
+        },
+        {
+            "question": "GIVE ME NOT VERIFIED INVOICES",
+            "sql": "SELECT DISTINCT n.DIARY_NO, n.INVOICE_NO, n.IPP_NAME, n.IPP_SITE, n.INV_TYPE, n.APPROVAL_STATUS, n.REC_INV_AMOUNT, n.RECEIVING_DATE, n.INV_DUE_DATE, n.PENDING_DAYS, n.ON_DESK, n.EVENT_STATUS, n.LAST_UPDATE_DATE FROM CPPA_NOT_VERIFIED_ALERT_T n JOIN CPPA_POP_PPA_DATA_ALL_T p ON UPPER(n.IPP_NAME) = UPPER(p.IPP_NAME) WHERE p.FUEL_TYPE = 'Coal' AND (UPPER(p.APPROVAL_STATUS) LIKE '%APPROV%' OR p.APPROVAL_STATUS = 'Approved' OR UPPER(p.APPROVAL_STATUS) LIKE '%INCOMPLETE%' OR p.APPROVAL_STATUS = 'Incomplete') AND (UPPER(n.INV_TYPE) = 'EPP' OR n.INV_TYPE = 'EPP') FETCH FIRST 100 ROWS ONLY;"
+        },
+    ],
 }
 

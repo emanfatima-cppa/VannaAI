@@ -57,11 +57,11 @@ def train_instance(instance_key: str, skip_schema: bool = False) -> dict:
         try:
             train_qa(instance_key, pair["question"], pair["sql"])
             summary["qa"] += 1
+ 
         except Exception as e:
             summary["errors"].append(f"qa: {e}")
 
     return summary
-
 
 def train_all_instances(skip_schema: bool = False) -> list[dict]:
     from app.db.connection_manager import INSTANCE_CONN_STRINGS
