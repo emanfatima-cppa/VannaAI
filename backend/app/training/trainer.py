@@ -7,9 +7,7 @@ from app.db.schema_fetcher import fetch_ddl, fetch_foreign_keys
 from app.services.vanna_service import train_ddl, train_documentation, train_qa
 from app.training.dummy_data import DUMMY_TRAINING
 
-logger = logging.getLogger(__name__)
-
-
+logger = logging.getLogger(__name__)              
 def train_instance(instance_key: str, skip_schema: bool = False) -> dict:
     """
     Full training pipeline for one DB instance:
@@ -24,7 +22,7 @@ def train_instance(instance_key: str, skip_schema: bool = False) -> dict:
     if not skip_schema:
         try:
             ddl_list = fetch_ddl(instance_key)
-            for ddl in ddl_list:
+            for ddl in ddl_list:  
                 train_ddl(instance_key, ddl)
             summary["ddl"] = len(ddl_list)
             logger.info(f"[{instance_key}] Trained {len(ddl_list)} DDL statements")

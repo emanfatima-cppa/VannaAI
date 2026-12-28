@@ -1,28 +1,42 @@
+# FastAPI Backend
 fastapi
 uvicorn[standard]
 python-dotenv
+python-multipart
 python-jose[cryptography]
 passlib[bcrypt]
-python-multipart
 pywin32
 
-# Vanna AI + Claude
+# Vanna AI + LLM Providers
 vanna[chromadb]
 anthropic
+openai
 
-# Database drivers
+# Database Drivers
 pyodbc
 sqlalchemy
 oracledb
+psycopg2-binary
 
-# HTTP & async
+# Redis
+redis
+
+# HTTP & Async
 httpx
 aiofiles
 
 # Pydantic
 pydantic
 pydantic-settings
-# Feedback storage (lightweight)
-tinydb
+
+# Vector Database
 chromadb
+
+# SQL Validation
 sqlglot
+
+# Feedback Storage
+tinydb
+
+# Data Processing
+pandas

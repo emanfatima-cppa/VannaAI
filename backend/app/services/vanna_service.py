@@ -369,8 +369,10 @@ def _build_pop_constraint(now_str: str, schema_block: str) -> str:
         "   10) Date / Billing Month & Fiscal Year (FY) Handling:\n"
         "      - Year Expansion: Whenever the user enters a date or billing month with a 2-digit year (e.g. 'Jan-24', 'Jan 24', 'May 26', '24'), ALWAYS expand the year to the full 4-digit YYYY format (e.g. 'JAN-2024'). Ensure filters account for the 4-digit year format (e.g. (UPPER(BILLING_MONTH) = 'JAN-2024' OR BILLING_MONTH = 'JAN-24' OR BILLING_MONTH = 'Jan-24')).\n"
         "      - Fiscal Year (FY) Handling & Chronological Sorting: FISCAL_YEAR is NOT a physical database column. FY runs from July 1 to June 30 (e.g. FY 2022-23 = billing months JUL-2022 through JUN-2023). Apply FY logic ONLY when the user explicitly mentions 'Fiscal Year' or 'FY'. For simple month-wise requests, do not add hardcoded FY CASE subqueries or date filters — directly SELECT and GROUP BY BILLING_MONTH. ALWAYS sort output results chronologically by year first then month (e.g. JAN-2021, FEB-2021, MAR-2021...) using ORDER BY TO_DATE(BILLING_MONTH, 'MON-YYYY') ASC.\n"
-        "   11) Delayed Invoices & Delay Calculation: Whenever the user asks about 'delayed' invoices, payments, or items (e.g. 'Which invoice is most delayed', 'delay calculation', 'most delayed invoice'), ALWAYS calculate delay using GL_DATE_VR (Invoice Verification Accounting Date) against the due date NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) as: (TRUNC(GL_DATE_VR) - TRUNC(NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE))) AS DELAY_DAYS, and ORDER BY (TRUNC(GL_DATE_VR) - TRUNC(NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE))) DESC. NEVER use SYSDATE or GL_DATE_CL for invoice delay calculation!\n"
-        "   12) Hourly Data & Approval Hierarchy Join Rule: Whenever querying for any hourly data (using CPPA_POP_INV_HOURLY_DATA_T) or approval workflow / hierarchy of invoices (using CPPA_POP_APPROVAL_HISTORY_T), ALWAYS JOIN the target table with CPPA_POP_VERIFIED_DATA_ALL_T on the INV_HEADER_ID column and apply standard verified domain filters on CPPA_POP_VERIFIED_DATA_ALL_T: FUEL_TYPE = 'Coal', INV_CATEGORY IN ('Monthly', 'Hourly'), INV_TYPE = 'EPP', and INV_SUB_TYPE = 'EPP'.\n"
+        "   11) Delay / Late Approved / Late Verified Invoices vs Due for Payment Rules:\n"
+        "      a) Delay / Late Approved / Verified Late Invoices (Synonyms: 'delay invoices', 'delayed invoices', 'approved late invoices', 'late approved invoices', 'approved after due date', 'invoices approved after due date', 'which invoices are approved after due date', 'delayed approval', 'approval delay', 'verified late', 'late verified', 'delayed verification', 'verification delay', 'invoices verified after due date'): ALWAYS use STRICTLY FINAL_DUE_DATE — NEVER use NVL or REVISED_FINAL_DUE_DATE for this calculation. Formula: (TRUNC(v.FINAL_DUE_DATE) - TRUNC(v.APPROVAL_DATE_FIN)) AS DELAY_DAYS. Negative (-ve) = delayed days; Positive (+ve) = on time. WHERE: v.FINAL_DUE_DATE IS NOT NULL AND v.APPROVAL_DATE_FIN IS NOT NULL.\n"
+        "      b) Invoices Due for Payment / Overdue Payment / Unpaid Invoices (e.g. 'due for payment', 'overdue payment', 'unpaid invoices'): Calculate outstanding payment balance ONLY as: (v.TOTAL_VERIFIED_VALUE - NVL(v.AP_PAYMENT_VALUE, 0)) AS OUTSTANDING_PAYMENT_AMOUNT. WHERE: (v.AP_PAYMENT_VALUE IS NULL OR v.AP_PAYMENT_VALUE < v.TOTAL_VERIFIED_VALUE). Do NOT use NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) or any date condition for this type of query.\n"
+        "   12) Hourly Data & Approval Hierarchy Join Rule: Whenever querying for any hourly data (using CPPA_POP_INV_HOURLY_DATA_T) or approval workflow / hierarchy of invoices (using CPPA_POP_APPROVAL_HISTORY_T), ALWAYS JOIN the target table with CPPA_POP_VERIFIED_DATA_ALL_T on the INV_HEADER_ID column and apply standard verified domain filters on CPPA_POP_VERIFIED_DATA_ALL_T: FUEL_TYPE = 'Coal', INV_CATEGORY IN ('Monthly', 'Hourly'), INV_TYPE = 'EPP', and INV_SUB_TYPE = 'EPP'. Note: Whenever user name or employee name is mentioned for approval history queries, filter on RECIPIENT_ROLE column (e.g. UPPER(RECIPIENT_ROLE) LIKE '%<NAME>%').\n"
         "   13) STRICT TABLE RESTRICTION: You MUST ONLY generate queries using these 5 allowed tables: CPPA_POP_PPA_DATA_ALL_T, CPPA_NOT_VERIFIED_ALERT_T, CPPA_POP_VERIFIED_DATA_ALL_T, CPPA_POP_INV_HOURLY_DATA_T, and CPPA_POP_APPROVAL_HISTORY_T. NEVER query, join, or reference any other table under any circumstances. If the user asks for information not present in these 5 tables, respond with NO_MATCH.\n\n"
 
         f"AVAILABLE SCHEMA:\n{schema_block}\n"
@@ -1032,6 +1034,47 @@ def run_query(instance_key: str, question: str, summary_question: Optional[str] 
                         return None
                 except (TypeError, ValueError):
                     pass
+                import datetime
+                import pandas as pd
+                import re
+
+                def _to_12h(time_str):
+                    """Convert HH:MM or HH:MM:SS (24h) to H:MM:SS AM/PM"""
+                    parts = time_str.split(':')
+                    h = int(parts[0])
+                    rest = ':'.join(parts[1:])
+                    suffix = 'AM' if h < 12 else 'PM'
+                    h12 = h % 12 or 12
+                    return f"{h12}:{rest} {suffix}"
+
+                if isinstance(val, (datetime.datetime, pd.Timestamp)):
+                    if hasattr(val, 'hour') and (val.hour != 0 or val.minute != 0 or val.second != 0):
+                        time_str = val.strftime('%H:%M:%S')
+                        return f"{val.strftime('%d-%m-%Y')} {_to_12h(time_str)}"
+                    return val.strftime('%d-%m-%Y')
+                elif isinstance(val, datetime.date):
+                    return val.strftime('%d-%m-%Y')
+
+                if isinstance(val, str):
+                    s = val.strip()
+                    # ISO format YYYY-MM-DD or YYYY/MM/DD (with optional time)
+                    m_iso = re.match(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?))?$', s)
+                    if m_iso:
+                        y, m, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+                        time_part = m_iso.group(4).split('.')[0] if m_iso.group(4) else None
+                        if time_part and time_part not in ('00:00:00', '00:00'):
+                            return f"{d:02d}-{m:02d}-{y:04d} {_to_12h(time_part)}"
+                        return f"{d:02d}-{m:02d}-{y:04d}"
+
+                    # DD/MM/YYYY or DD-MM-YYYY (with optional time)
+                    m_dmy = re.match(r'^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[T ](\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?))?$', s)
+                    if m_dmy:
+                        d, m, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+                        time_part = m_dmy.group(4).split('.')[0] if m_dmy.group(4) else None
+                        if time_part and time_part not in ('00:00:00', '00:00'):
+                            return f"{d:02d}-{m:02d}-{y:04d} {_to_12h(time_part)}"
+                        return f"{d:02d}-{m:02d}-{y:04d}"
+
                 if isinstance(val, (bytes, bytearray)):
                     import base64
                     return base64.b64encode(val).decode('utf-8')

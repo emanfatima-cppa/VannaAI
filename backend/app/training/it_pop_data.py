@@ -18,12 +18,14 @@ IT_POP_TRAINING: dict = {
         - Invoice Type Filter: Extract ONLY EPP invoices (INV_TYPE = 'EPP' or INVOICE_TYPE = 'EPP') whenever target table contains INV_TYPE or INVOICE_TYPE. If absent, omit this filter.
         - Invoice Sub-Type Filter: Extract ONLY EPP invoices (INV_SUB_TYPE = 'EPP') whenever target table contains INV_SUB_TYPE. If absent, omit this filter. Apply both filters when both columns are present.
         - Approval Status Filter: Apply (UPPER(APPROVAL_STATUS) LIKE '%APPROV%' OR APPROVAL_STATUS = 'Approved' OR UPPER(APPROVAL_STATUS) LIKE '%INCOMPLETE%' OR APPROVAL_STATUS = 'Incomplete') filter BY DEFAULT ONLY when querying the PPA table (CPPA_POP_PPA_DATA_ALL_T). For the Verified table (CPPA_POP_VERIFIED_DATA_ALL_T) and Unverified/Pending table (CPPA_NOT_VERIFIED_ALERT_T), filter by status ONLY if the user explicitly asks for a specific status.
-        - Hourly Data & Approval Hierarchy Join Rule: Whenever querying for any hourly data (using CPPA_POP_INV_HOURLY_DATA_T) or approval workflow / invoice hierarchy (using CPPA_POP_APPROVAL_HISTORY_T), ALWAYS JOIN the target table with CPPA_POP_VERIFIED_DATA_ALL_T on the INV_HEADER_ID column and apply standard verified domain filters on CPPA_POP_VERIFIED_DATA_ALL_T: FUEL_TYPE = 'Coal', INV_CATEGORY IN ('Monthly', 'Hourly'), INV_TYPE = 'EPP', and INV_SUB_TYPE = 'EPP'.
+        - Hourly Data & Approval Hierarchy Join Rule: Whenever querying for any hourly data (using CPPA_POP_INV_HOURLY_DATA_T) or approval workflow / invoice hierarchy (using CPPA_POP_APPROVAL_HISTORY_T), ALWAYS JOIN the target table with CPPA_POP_VERIFIED_DATA_ALL_T on the INV_HEADER_ID column and apply standard verified domain filters on CPPA_POP_VERIFIED_DATA_ALL_T: FUEL_TYPE = 'Coal', INV_CATEGORY IN ('Monthly', 'Hourly'), INV_TYPE = 'EPP', and INV_SUB_TYPE = 'EPP'. In approval history queries (CPPA_POP_APPROVAL_HISTORY_T), whenever the user mentions a user name or employee name, filter on RECIPIENT_ROLE (e.g. (UPPER(h.RECIPIENT_ROLE) LIKE '%<NAME>%' OR LOWER(h.RECIPIENT_ROLE) LIKE '%<name>%')).
         - Deduplication & Multi-Row Aggregation Handling: Tables in POP often contain multiple rows per invoice where invoice-level, header-level, or general column attributes/amounts are repeated across duplicate rows for the same invoice or entity. Whenever querying, listing, or summing repeated header/invoice-level values (e.g., total verified value of a period, invoice, or entity), ensure duplicate values per invoice are NOT repeatedly summed across duplicate rows. Always apply SELECT DISTINCT, subquery deduplication, or appropriate grouping so that values for the same invoice/entity are counted or displayed only once. When listing limited records (e.g. 'list 5 invoices'), ensure SELECT DISTINCT is applied so that exactly N distinct/unique entities are returned (e.g. SELECT DISTINCT ... FETCH FIRST n ROWS ONLY).
         - Component Inclusion Filter (INC_IN_TOT): When a user asks a generic question (e.g., generic total verified, verified, claimed values, or component totals in general), apply ONLY the YES flag filter (INC_IN_TOT = 'YES'). However, whenever an EXACT specific component name is mentioned in the query (e.g., 'FCC Amount', 'VO&M Amount', 'Fuel Price', 'NEO (kWh)', or any specific component name), do NOT apply any INC_IN_TOT filter — include and show both 'YES' and 'NO' rows for that component (omit the INC_IN_TOT filter).
         - Component Name Selection & Priority: When asked for a component name or when an overall question involves a component name, check STANDARD_COMP_NAME (or STANDARD_COMPONENT_NAME) first. If the component name mentioned by the user matches a value in STANDARD_COMP_NAME, filter using STANDARD_COMP_NAME. If the component name does NOT match STANDARD_COMP_NAME, fall back to matching and filtering on COMP_NAME. In target tables containing STANDARD_COMP_NAME (e.g., CPPA_POP_VERIFIED_DATA_ALL_T), prefer SELECTing STANDARD_COMP_NAME (or fallback to COMP_NAME).
         - Invoice Due Date Priority: When asked for the due date of an invoice (e.g., "give me the due date of this invoice"), ALWAYS prioritize REVISED_FINAL_DUE_DATE if available; if it is NULL, fall back to FINAL_DUE_DATE (using NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) or COALESCE(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) AS DUE_DATE). NEVER use DEFAULT_DUE_DATE.
-        - Delayed Invoices / Delay Calculation: Whenever the user asks about 'delayed' invoices, payments, or items (e.g., "Which invoice is most delayed"), ALWAYS use GL_DATE_VR (Invoice Verification Accounting Date) against the due date NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) for calculating the delay (i.e. (TRUNC(GL_DATE_VR) - TRUNC(NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE))) AS DELAY_DAYS). NEVER use SYSDATE or GL_DATE_CL for invoice delay calculation.
+        - Delay / Late Approved / Late Verified Invoices vs Due for Payment Rules:
+          1) Delay / Late Approved / Verified Late Invoices (Synonyms: 'delay invoices', 'delayed invoices', 'approved late invoices', 'late approved invoices', 'approved after due date', 'invoices approved after due date', 'which invoices are approved after due date', 'delayed approval', 'approval delay', 'verified late', 'late verified', 'delayed verification', 'verification delay', 'invoices verified after due date'): ALWAYS use STRICTLY FINAL_DUE_DATE — NEVER use NVL or REVISED_FINAL_DUE_DATE for this calculation. Formula: (TRUNC(v.FINAL_DUE_DATE) - TRUNC(v.APPROVAL_DATE_FIN)) AS DELAY_DAYS. Negative (-ve) = delayed; Positive (+ve) = on time. WHERE filter: v.FINAL_DUE_DATE IS NOT NULL AND v.APPROVAL_DATE_FIN IS NOT NULL.
+          2) Invoices Due for Payment / Overdue Payment / Unpaid Invoices (e.g. 'due for payment', 'overdue payment', 'unpaid invoices'): Calculate outstanding payment balance ONLY as: (v.TOTAL_VERIFIED_VALUE - NVL(v.AP_PAYMENT_VALUE, 0)) AS OUTSTANDING_PAYMENT_AMOUNT. WHERE: (v.AP_PAYMENT_VALUE IS NULL OR v.AP_PAYMENT_VALUE < v.TOTAL_VERIFIED_VALUE). Do NOT use NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) or any date condition for this type of query.\n"
         - Date / Billing Month Year Expansion: Whenever the user enters a date or billing month with a 2-digit year (e.g., 'Jan-24', 'Jan 24', 'May 26'), ALWAYS expand the 2-digit year to a full 4-digit YYYY format (e.g. 'JAN-2024') in SQL filtering conditions (e.g., UPPER(BILLING_MONTH) = 'JAN-2024' OR BILLING_MONTH = 'JAN-24' OR BILLING_MONTH = 'Jan-24').
         - Invoice Number Filtering (INVOICE_NO / IPP_INV_NO / DIARY_NO): Categorical columns (FUEL_TYPE, INV_CATEGORY) use exact equality =. However, for free-text search / user runtime inputs like invoice numbers (INVOICE_NO, IPP_INV_NO, DIARY_NO), IPP names, and officer names, ALWAYS use LIKE with wildcards % and dual UPPER/LOWER case matching (e.g., (UPPER(INVOICE_NO) LIKE '%2015/01551%' OR LOWER(INVOICE_NO) LIKE '%2015/01551%')). Never use exact = equality for invoice numbers.
         """,
@@ -182,7 +184,6 @@ IT_POP_TRAINING: dict = {
         - COMP_VALUE             : Value for the component
         - COMP_UNIT              : Measurement unit for the component (e.g., Rs, kWh, index, factor)
         - FCA_COMPONNET_NAME     : Fuel Cost Adjustment (FCA) component grouping and category classification
-        - PART_OF                : Classification and grouping hierarchy of components
         - DIARY_NO               : Internal CPPA diary tracking number
         - IPP_INV_NO             : Invoice number coming from CDXP
         - INV_RECEIVED_DATE      : Date when invoice was received (from CDXP)
@@ -228,15 +229,24 @@ IT_POP_TRAINING: dict = {
         - DEFAULT_DUE_DATE       : Default due date calculated as DUE_DATE_TO_BE_CALCULATED_FROM + DUE_DATE_TERM days. DO NOT use this column when asked for invoice due date.
         - DUE_DATE_TOLERANCE     : Holiday / weekend adjustment days (+1 day if due date falls on Sunday to shift to Monday; -2 days if on weekend to shift to Friday)
         - FINAL_DUE_DATE         : Final payment due date for invoice (fallback if REVISED_FINAL_DUE_DATE is NULL)
-        - REVISED_FINAL_DUE_DATE : Most revised / updated final due date for invoice payment. When the user asks for invoice due date, always prioritize REVISED_FINAL_DUE_DATE and fall back to FINAL_DUE_DATE (using NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) or COALESCE(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) AS DUE_DATE). NEVER use DEFAULT_DUE_DATE.
+        - REVISED_FINAL_DUE_DATE : Most revised / updated final due date for invoice payment. When the user asks for   invoice due date, always prioritize REVISED_FINAL_DUE_DATE and fall back to FINAL_DUE_DATE (using NVL(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) or COALESCE(REVISED_FINAL_DUE_DATE, FINAL_DUE_DATE) AS DUE_DATE). NEVER use DEFAULT_DUE_DATE.
         - APPROVAL_STATUS        : Status flag indicating invoice approval status in verified table (Contains ONLY 'Approved' records. Filter: (UPPER(APPROVAL_STATUS) LIKE '%APPROV%' OR APPROVAL_STATUS = 'Approved'))
-        - CANCELLATION_DATE      : Date of cancellation of diary
+        - CANCELLATION_DATE      : Date of cancellation of diary     
         - CANCELLATION_STATUS    : Status flag indicating cancellation status of invoice
         - CANCELLATION_GL_DATE   : Cancellation date of invoice
         - LETTER_MAIL_CHECK      : Yes/No flag indicating whether the invoice is approved and the verification letter is emailed to the IPP
         - DEBIT_NOTE_CATEGORY    : Category classification for debit notes (contains only miscellaneous invoice category and adjustments)
         - REF_INVOICE_NO / REF_INVOICE_NUMBER : Reference invoice number. Used when an invoice (e.g., Invoice A) is already PAID, and subsequently a new differential/adjustment invoice (e.g., Invoice B) is generated due to tariff/rate changes by NEPRA; Invoice A is referenced in Invoice B.
         - REF_BILLING_MONTH      : Billing month of the referenced paid invoice (e.g., MAY-2026) indicating the original service/consumption period of the reference invoice.
+        - DISPUTE_CATEGORY       : Dispute type or category for invoice disputes
+        - REMARKS                : Remarks made/given by Finance on the invoice
+        - DISPUTE_NATURE         : Responsible department for the dispute (e.g., 'Finance', 'Technical', or both 'Finance/Technical')
+        - DISPUTE_REMARKS        : Remarks explaining why the dispute occurred / dispute rationale details
+        - REMARKS_TECHNICAL      : Additional / technical remarks on the invoice
+        - INITIATOR_REMARKS_TECH : Remarks given on the invoice by the Technical department initiator
+        - INITIATOR_REMARKS      : Remarks given on the invoice by the initiator (user who created the invoice)
+        - APPROVAL_DATE_TECH     : final approval date by technical department
+        - APPROVAL_DATE_FIN      : final approval date of invoice or by finance department
         """,
 
         # ── Table: CPPA_POP_APPROVAL_HISTORY_T ─────────────────────────────
@@ -254,7 +264,7 @@ IT_POP_TRAINING: dict = {
         - INV_PERIOD_FRM         : Invoice effective start date (billing period from date)
         - INV_PERIOD_TO          : Invoice effective end date (billing period to date)
         - GL_DATE                : General Ledger / Accounting date for invoice claim/verification
-        - RECIPIENT_ROLE         : Name of the person who responded, or the pending recipient required to respond if the notification is still open(if End Date is null ).
+        - RECIPIENT_ROLE         : Employee Name / User Name. Name of the person/employee who responded, or the pending recipient required to respond if the notification is still open (if End Date is null). Whenever the user mentions a user name or employee name in approval history queries, ALWAYS filter on RECIPIENT_ROLE (e.g. UPPER(RECIPIENT_ROLE) LIKE '%<NAME>%' or LOWER(RECIPIENT_ROLE) LIKE '%<name>%').
         - USER_DEP               : Department of the recipient / user holding the notification
         - USER_JOB               : Position / job designation of the recipient user
         - BEGIN_DATE             : Timestamp / date when the notification arrived
@@ -278,8 +288,9 @@ IT_POP_TRAINING: dict = {
         Key columns:
         - INV_HEADER_ID          : Foreign key linking to CPPA_POP_VERIFIED_DATA_ALL_T.INV_HEADER_ID
         - INVOICE_NO             : Unique identifier for the invoice (FROM ERP)
-        - DIARY_NO               : Internal CPPA diary tracking number
+        - DIARY_NO               : Internal CPPA diary tracking number 
         - INV_TYPE               : Type of invoice submitted (e.g., EPP)
+        - BLK_COMPLEX            : Physical dependency and capacity block identifier based on plant complex configuration (e.g., Complex: entire power plant acts as a single block; Solar: Block No per panel array like Block I, Block II; Wind: based on capacity / energy level)
         - BILLING_MONTH          : Billing month (e.g., MAY-2026) representing the billing cycle/consumption period for which the bill is generated
         - INV_PERIOD_FRM         : Invoice effective start date (billing period from date)
         - INV_PERIOD_TO          : Invoice effective end date (billing period to date)
@@ -302,4 +313,3 @@ IT_POP_TRAINING: dict = {
         },
     ],
 }
-
