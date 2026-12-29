@@ -14,7 +14,7 @@ def get_connection():
         conn_str = conn_str.replace("postgresql+psycopg2://", "postgresql://", 1)
     return psycopg2.connect(conn_str)
 
-def init_db():
+def init_db() -> bool:
     """Create the windows_users table if it does not exist and ensure last_logout column exists."""
     conn = None
     try:
@@ -56,10 +56,12 @@ def init_db():
         """)
         conn.commit()
         logger.info("PostgreSQL auth database initialized successfully.")
+        return True
     except Exception as e:
         logger.error(f"Error initializing PostgreSQL auth database: {e}")
         if conn:
             conn.rollback()
+        return False
     finally:
         if conn:
             conn.close()
@@ -143,11 +145,8 @@ def upsert_db_user(username: str, domain: Optional[str] = None, roles: Optional[
         else:
             # Insert new user
             if not roles_str:
-                # Default role resolution if roles not passed
-                default_roles = "it_viewer"
-                if "admin" in username.lower():
-                    default_roles = "it_admin"
-                roles_str = default_roles
+                # Default role is strictly it_viewer; IT admins come from ALLOWED_IT_ADMIN_USERNAMES
+                roles_str = "it_viewer"
                 
             cursor.execute(
                 """

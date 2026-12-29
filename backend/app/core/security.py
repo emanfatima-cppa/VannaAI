@@ -94,83 +94,45 @@ def _get_token_groups(h_token) -> list[str]:
         _win_logger.error(f"[WinAuth] Error getting token groups: {e}")
         return []
 
-# List of specific usernames explicitly allowed/assigned to be IT Admins.
-# Specified admin users: eman.fatima, amna.malik, alina.javed
+# Strictly the 3 IT Admins authorized to view/manage training data.
+# Everyone else is assigned 'it_viewer'.
 ALLOWED_IT_ADMIN_USERNAMES: list[str] = [
     "eman.fatima",
-    "eman",
     "amna.malik",
     "alina.javed",
 ]
 
 def _map_groups_to_roles(groups: list[str], username: str = "") -> list[str]:
-    roles = []
-    is_admin = False
-    is_it = False
-    is_hr = False
-    
-    clean_user = username.strip().lower()
+    clean_user = (username or "").strip().lower()
     if "\\" in clean_user:
         _, clean_user = clean_user.split("\\", 1)
+    elif "@" in clean_user:
+        clean_user, _ = clean_user.split("@", 1)
 
-    allowed_admins = [u.strip().lower() for u in ALLOWED_IT_ADMIN_USERNAMES]
-    
-    # 1. Check if username is in explicit IT Admin list
+    allowed_admins = {u.strip().lower() for u in ALLOWED_IT_ADMIN_USERNAMES}
+
     if clean_user in allowed_admins:
-        is_admin = True
-        is_it = True
+        return ["it_admin", "it_viewer"]
 
-    # 2. Check Windows Group memberships
-    for group in groups:
-        grp_lower = group.lower()
-        if "admin" in grp_lower or "administrators" in grp_lower:
-            is_admin = True
-        if "it" in grp_lower:
-            is_it = True
-        if "hr" in grp_lower:
-            is_hr = True
-            
-    if any("administrators" in g.lower() for g in groups):
-        is_admin = True
-        is_it = True
+    return ["it_viewer"]
 
-    if is_hr:
-        if is_admin:
-            roles.extend(["hr_admin", "hr_viewer"])
-        else:
-            roles.append("hr_viewer")
-            
-    if is_it or is_admin:
-        if is_admin:
-            roles.extend(["it_admin", "it_viewer"])
-        else:
-            roles.append("it_viewer")
-            
-    if not roles:
-        roles.append("it_viewer")
-        
-    return list(dict.fromkeys(roles))
-
-def verify_windows_credentials(username: str, password: str, domain: str = ".") -> Optional[dict]:
+def verify_windows_credentials_with_error(
+    username: str, password: str, domain: str = "."
+) -> tuple[Optional[dict], Optional[int]]:
     """
-    Verifies username and password against local Windows SAM and Active Directory domain accounts.
-    Tries network, interactive, network-clear text, batch, and unlock logon types across domain fallbacks.
-    Returns a dict with user credentials info on success, or None on failure.
+    Verifies username and password against Active Directory / Windows using a single
+    domain and LOGON32_LOGON_NETWORK call so failed attempts do not lock out AD accounts.
+    Returns (user_info, win_error_code). On success error code is None.
     """
     import os
-    LOGON32_LOGON_INTERACTIVE       = 2
-    LOGON32_LOGON_NETWORK           = 3
-    LOGON32_LOGON_BATCH             = 4
-    LOGON32_LOGON_UNLOCK            = 7
-    LOGON32_LOGON_NETWORK_CLEARTEXT = 8
-    LOGON32_PROVIDER_DEFAULT        = 0
+    LOGON32_LOGON_NETWORK    = 3
+    LOGON32_PROVIDER_DEFAULT = 0
 
     if not username or not password:
-        return None
+        return None, 1326
 
     username = username.strip()
-    if domain:
-        domain = domain.strip()
+    domain = domain.strip() if domain else ""
 
     # Handle "DOMAIN\username" or "username@domain" formats
     if "\\" in username:
@@ -180,105 +142,66 @@ def verify_windows_credentials(username: str, password: str, domain: str = ".") 
         parts = username.split("@", 1)
         username, domain = parts[0].strip(), parts[1].strip()
 
-    # Build domain resolution list
-    domains_to_try = []
-    
-    # 1. None FIRST (lets Windows API auto-resolve domain/UPN/Kerberos ticket)
-    domains_to_try.append(None)
+    if not username:
+        return None, 1326
 
-    # 2. Machine's Environment DNS Domain (e.g. CPPA.GOV.PK)
-    env_dns = os.environ.get("USERDNSDOMAIN")
-    if env_dns and env_dns not in domains_to_try:
-        domains_to_try.append(env_dns)
-
-    # 3. Machine's Environment Short Domain (e.g. CPPA)
     env_domain = os.environ.get("USERDOMAIN")
-    if env_domain and env_domain not in domains_to_try:
-        domains_to_try.append(env_domain)
-
-    # 4. User specified domain parameter if provided and not already included
-    if domain and domain != "." and domain not in domains_to_try:
-        domains_to_try.append(domain)
-
-    # 5. Local SAM '.'
-    if "." not in domains_to_try:
-        domains_to_try.append(".")
+    target_domain = domain if domain and domain != "." else env_domain
+    last_error = 1326
 
     try:
         advapi32 = ctypes.windll.advapi32
         kernel32 = ctypes.windll.kernel32
 
-        logon_types = [
-            (LOGON32_LOGON_NETWORK,           "LOGON_NETWORK"),
-            (LOGON32_LOGON_INTERACTIVE,       "LOGON_INTERACTIVE"),
-            (LOGON32_LOGON_NETWORK_CLEARTEXT, "LOGON_NETWORK_CLEARTEXT"),
-            (LOGON32_LOGON_BATCH,             "LOGON_BATCH"),
-            (LOGON32_LOGON_UNLOCK,            "LOGON_UNLOCK"),
-        ]
+        _win_logger.info(f"[WinAuth] Attempting LOGON_NETWORK for user='{username}' domain='{target_domain}'")
+        token = wintypes.HANDLE()
+        domain_param = ctypes.c_wchar_p(target_domain) if target_domain else None
+        success = advapi32.LogonUserW(
+            ctypes.c_wchar_p(username),
+            domain_param,
+            ctypes.c_wchar_p(password),
+            LOGON32_LOGON_NETWORK,
+            LOGON32_PROVIDER_DEFAULT,
+            ctypes.byref(token),
+        )
+        if success:
+            groups = _get_token_groups(token)
+            clean_username = username.lower()
+            roles = _map_groups_to_roles(groups, clean_username)
+            kernel32.CloseHandle(token)
+            resolved_domain = target_domain or env_domain or "."
+            _win_logger.info(
+                f"[WinAuth] SUCCESS with LOGON_NETWORK for user='{clean_username}' "
+                f"domain='{resolved_domain}' roles={roles}"
+            )
+            return {
+                "username": clean_username,
+                "domain": resolved_domain,
+                "groups": groups,
+                "roles": roles,
+            }, None
 
-        for d in domains_to_try:
-            _win_logger.info(f"[WinAuth] Attempting logon for user='{username}' domain='{d}'")
-            
-            for logon_type, logon_name in logon_types:
-                token = wintypes.HANDLE()
-                domain_param = ctypes.c_wchar_p(d) if d is not None else None
-                success = advapi32.LogonUserW(
-                    ctypes.c_wchar_p(username),
-                    domain_param,
-                    ctypes.c_wchar_p(password),
-                    logon_type,
-                    LOGON32_PROVIDER_DEFAULT,
-                    ctypes.byref(token),
-                )
-                if success:
-                    groups = _get_token_groups(token)
-                    roles = _map_groups_to_roles(groups, username)
-                    kernel32.CloseHandle(token)
-                    resolved_domain = d or env_domain or "."
-                    _win_logger.info(f"[WinAuth] SUCCESS with {logon_name} for user='{username}' domain='{resolved_domain}' roles={roles}")
-                    return {
-                        "username": username,
-                        "domain": resolved_domain,
-                        "groups": groups,
-                        "roles": roles
-                    }
-                else:
-                    err = kernel32.GetLastError()
-                    _win_logger.warning(
-                        f"[WinAuth] FAILED {logon_name} for user='{username}' domain='{d}' "
-                        f"Windows error={err} (1326=wrong pwd/user, 1327=account restriction, 1330=expired, 2=user not found)"
-                    )
-
+        last_error = kernel32.GetLastError()
+        _win_logger.warning(
+            f"[WinAuth] FAILED LOGON_NETWORK for user='{username}' domain='{target_domain}' "
+            f"Windows error={last_error} "
+            "(1326=wrong pwd/user, 1327=account restriction, 1330=expired, 1909=account locked, 2=user not found)"
+        )
     except Exception as e:
         _win_logger.error(f"[WinAuth] Exception calling LogonUserW: {e}")
 
-    return None
+    return None, last_error
+
+
+def verify_windows_credentials(username: str, password: str, domain: str = ".") -> Optional[dict]:
+    """Backwards-compatible wrapper returning user info dict on success or None on failure."""
+    user_info, _ = verify_windows_credentials_with_error(username, password, domain)
+    return user_info
 
 
 
 # ── Fake user store (replace with a real DB table) ───────────────────────────
-FAKE_USERS = {
-    "hr_admin": {
-        "username": "hr_admin",
-        "hashed_password": pwd_context.hash("hr_admin123"),
-        "roles": ["hr_admin", "hr_viewer"],
-    },
-    "hr_viewer": {
-        "username": "hr_viewer",
-        "hashed_password": pwd_context.hash("hr_viewer123"),
-        "roles": ["hr_viewer"],
-    },
-    "it_admin": {
-        "username": "it_admin",
-        "hashed_password": pwd_context.hash("it_admin123"),
-        "roles": ["it_admin", "it_viewer"],
-    },
-    "it_viewer": {
-        "username": "it_viewer",
-        "hashed_password": pwd_context.hash("it_viewer123"),
-        "roles": ["it_viewer"],
-    },
-}
+FAKE_USERS = {}
 
 
 def verify_password(plain: str, hashed: str) -> bool:

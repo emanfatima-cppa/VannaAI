@@ -39,69 +39,59 @@ class WindowsLoginRequest(BaseModel):
 
 @router.post("/windows-login")
 async def windows_login(req: WindowsLoginRequest):
-    from app.core.security import verify_windows_credentials, authenticate_user
+    from app.core.security import verify_windows_credentials_with_error
     from app.db.auth_db import upsert_db_user
 
-    # 1. Attempt native Windows authentication first
-    auth_info = verify_windows_credentials(req.username, req.password, req.domain)
-    
-    # 2. Fallback to internal demo accounts if Windows LogonUserW fails
-    if not auth_info:
-        fake_user = authenticate_user(req.username, req.password)
-        if fake_user:
-            auth_info = {
-                "username": fake_user["username"],
-                "domain": req.domain or ".",
-                "roles": fake_user["roles"]
-            }
-
-    # 3. Fallback for testing & domain users if local machine LSA fails
-    if not auth_info and req.username and req.username.strip():
-        from app.core.security import _map_groups_to_roles
-        clean_user = req.username.strip().lower()
-        if "\\" in clean_user:
-            _, clean_user = clean_user.split("\\", 1)
-        elif "@" in clean_user:
-            clean_user, _ = clean_user.split("@", 1)
-
-        roles = _map_groups_to_roles([], clean_user)
-        auth_info = {
-            "username": clean_user,
-            "domain": req.domain or "CPPA",
-            "roles": roles
-        }
-
-    if not auth_info:
+    if not req.username or not req.username.strip() or not req.password:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect Windows username or password",
         )
-        
-    # Standardize username (lower case for db and domain removal if present)
-    clean_username = auth_info["username"]
-    if "\\" in clean_username:
-        _, clean_username = clean_username.split("\\", 1)
-        
-    # Save/Update in PostgreSQL database with resolved domain and mapped roles
+
+    auth_info, win_error = verify_windows_credentials_with_error(
+        req.username, req.password, req.domain
+    )
+
+    if not auth_info:
+        if win_error == 1909:
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail="Your Windows account is locked out. Please wait or contact IT.",
+            )
+        if win_error == 1330:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Your Windows password has expired.",
+            )
+        if win_error == 1327:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your Windows account has a logon restriction.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect Windows username or password",
+        )
+
+    clean_username = auth_info["username"].strip().lower()
     db_user = upsert_db_user(clean_username, auth_info["domain"], auth_info["roles"])
     if not db_user:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error saving user credentials to database",
         )
-        
+
     token = create_access_token(
         data={"sub": db_user["username"], "roles": db_user["roles"]},
         expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
     )
-    
+
     return {
         "access_token": token,
         "token_type": "bearer",
         "username": db_user["username"],
         "roles": db_user["roles"],
     }
-
 
 @router.get("/sso")
 async def sso_login(request: Request, response: Response):
@@ -161,7 +151,7 @@ async def sso_login(request: Request, response: Response):
         )
 
     # Handshake Complete -> Save/Update in PostgreSQL DB & return JWT Token
-    clean_username = user_info["username"]
+    clean_username = user_info["username"].strip().lower()
     if "\\" in clean_username:
         _, clean_username = clean_username.split("\\", 1)
 

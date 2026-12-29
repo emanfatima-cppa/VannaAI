@@ -39,8 +39,11 @@ def on_startup():
     logger.info("-" * 55)
     logger.info("  Connecting to PostgreSQL auth database...")
     try:
-        init_db()
-        logger.info("  ✅ PostgreSQL auth DB connected and initialized OK")
+        ok = init_db()
+        if ok:
+            logger.info("  ✅ PostgreSQL auth DB connected and initialized OK")
+        else:
+            logger.error("  ❌ PostgreSQL auth DB FAILED to initialize (check POSTGRES_CONNECTION_STRING / password)")
     except Exception as e:
         logger.error(f"  ❌ PostgreSQL auth DB FAILED to initialize: {e}")
     logger.info("=" * 55)
