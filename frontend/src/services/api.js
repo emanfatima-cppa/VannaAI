@@ -2,7 +2,7 @@
 import axios from 'axios'
 
 const api = axios.create({
-  baseURL: import.meta.env.PROD ? '/api' : 'http://192.168.11.232:8001/api'
+  baseURL: import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '/api' : 'http://192.168.11.232:8001/api')
 })
 
 // Attach JWT on every request
@@ -21,9 +21,43 @@ export const login = async (username, password) => {
   return data
 }
 
-export const loginWindows = async (username, password, domain = '.') => {
-  const { data } = await api.post('/auth/windows-login', { username, password, domain })
+import { encryptPassword } from '../utils/payloadCrypto'
+
+let cachedPublicKey = null
+
+export const fetchAuthPublicKey = async (forceRefresh = false) => {
+  if (!forceRefresh && cachedPublicKey) return cachedPublicKey
+  const { data } = await api.get('/auth/public-key', {
+    headers: { 'Cache-Control': 'no-cache' },
+  })
+  cachedPublicKey = data
   return data
+}
+
+export const loginWindows = async (username, password, domain = 'CPPA') => {
+  const submitEncrypted = async (forceRefresh) => {
+    const keyInfo = await fetchAuthPublicKey(forceRefresh)
+    const { encrypted_password, key_id } = await encryptPassword(password, keyInfo)
+    const { data } = await api.post('/auth/windows-login', {
+      username,
+      encrypted_password,
+      key_id,
+      domain,
+    })
+    return data
+  }
+
+  try {
+    return await submitEncrypted(false)
+  } catch (err) {
+    // Backend key rotated (e.g., server restart) -> refresh public key and retry once
+    // (Server rejects stale key before calling LogonUserW, so no extra AD attempt occurs.)
+    if (err.response?.status === 409) {
+      cachedPublicKey = null
+      return await submitEncrypted(true)
+    }
+    throw err
+  }
 }
 
 export const fetchMe = () => api.get('/auth/me').then(r => r.data)
@@ -41,10 +75,12 @@ export const logoutUser = () => api.post('/auth/logout').then(r => r.data)
 export const attemptSSO = async () => {
   try {
     // Use native fetch with credentials so browser attaches Negotiate token automatically
-    const baseUrl = api.defaults.baseURL.replace('/api', '')
+    const baseUrl = api.defaults.baseURL.replace(/\/api\/?$/, '')
     const res = await fetch(`${baseUrl}/api/auth/sso`, {
       method: 'GET',
       credentials: 'include',  // ← this lets browser send Kerberos/NTLM token
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
     })
     if (res.ok) {
       const data = await res.json()

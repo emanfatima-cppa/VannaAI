@@ -19,6 +19,7 @@ export default function Sidebar() {
 
   const handleLogout = async () => {
     try { await logoutUser() } catch (e) {}
+    sessionStorage.setItem('sso_disabled', 'true')
     logout()
     navigate('/')
   }

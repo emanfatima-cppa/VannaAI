@@ -1,6 +1,6 @@
 // src/App.jsx
-import { useEffect, useState } from 'react'
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
 import useStore from './store/useStore'
 import LoginPage from './pages/LoginPage'
@@ -48,6 +48,9 @@ function AppRoutes() {
   const token = useStore((s) => s.token)
   const user = useStore((s) => s.user)
   const [ssoChecked, setSsoChecked] = useState(false)
+  const ssoAttempted = useRef(false)
+  const navigate = useNavigate()
+  const location = useLocation()
 
   useEffect(() => {
     // Case 1: Token exists AND user object loaded (normal active session) → nothing to do
@@ -67,7 +70,30 @@ function AppRoutes() {
       return
     }
 
-    setSsoChecked(true)
+    // Case 3: No token — try silent Windows SSO (Kerberos/NTLM) once unless user just signed out
+    if (sessionStorage.getItem('sso_disabled') === 'true' || ssoAttempted.current) {
+      setSsoChecked(true)
+      return
+    }
+    ssoAttempted.current = true
+
+    attemptSSO()
+      .then((ssoData) => {
+        if (ssoData?.access_token) {
+          setAuth({ username: ssoData.username, roles: ssoData.roles }, ssoData.access_token)
+          const savedTarget = localStorage.getItem('redirectAfterLogin')
+          const target = savedTarget || (location.pathname === '/' ? '/chat' : location.pathname)
+          if (target.startsWith('/share/')) {
+            const sid = target.split('/share/')[1]
+            if (sid) sessionStorage.setItem(`share_authed_${sid}`, 'true')
+          }
+          localStorage.removeItem('redirectAfterLogin')
+          if (location.pathname === '/' || savedTarget) {
+            navigate(target, { replace: true })
+          }
+        }
+      })
+      .finally(() => setSsoChecked(true))
   }, [])
 
   // While SSO check is in progress show a minimal loading indicator
@@ -145,4 +171,4 @@ export default function App() {
     </BrowserRouter>
   )
 }
-
+

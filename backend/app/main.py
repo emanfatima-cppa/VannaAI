@@ -49,8 +49,9 @@ def on_startup():
     logger.info("=" * 55)
 
 # ── CORS ──────────────────────────────────────────────────────────────────────
-# Covers all ports Vite may choose (5173-5176) on localhost and network IP
-_CORS_ORIGINS = [
+# Covers all ports Vite may choose (5173-5176) on localhost and network IP,
+# plus any HTTPS/custom origins configured in .env FRONTEND_ORIGINS.
+_CORS_ORIGINS = list(dict.fromkeys([
     "http://localhost:5173",
     "http://localhost:5174",
     "http://localhost:5175",
@@ -59,7 +60,8 @@ _CORS_ORIGINS = [
     "http://192.168.11.232:5174",
     "http://192.168.11.232:5175",
     "http://192.168.11.232:5176",
-]
+    *settings.frontend_origins,
+]))
 
 app.add_middleware(
     CORSMiddleware,
@@ -67,6 +69,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["WWW-Authenticate"],
 )
 
 # ── Routers ───────────────────────────────────────────────────────────────────

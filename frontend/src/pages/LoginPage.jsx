@@ -10,17 +10,18 @@ export default function LoginPage() {
   const setAuth = useStore((s) => s.setAuth)
   const navigate = useNavigate()
 
+  const WIN_DOMAIN = 'CPPA'
   const [winUsername, setWinUsername] = useState('')
   const [winPassword, setWinPassword] = useState('')
   const [showWinPassword, setShowWinPassword] = useState(false)
-  const [winDomain, setWinDomain] = useState('CPPA')
   const [winLoading, setWinLoading] = useState(false)
 
   const handleWindowsSubmit = async (e) => {
     e.preventDefault()
     setWinLoading(true)
     try {
-      const data = await loginWindows(winUsername, winPassword, winDomain)
+      const data = await loginWindows(winUsername, winPassword, WIN_DOMAIN)
+      sessionStorage.removeItem('sso_disabled')
       setAuth({ username: data.username, roles: data.roles }, data.access_token)
       toast.success(`Windows login successful! Welcome, ${data.username}`)
       const target = localStorage.getItem('redirectAfterLogin') || '/chat'
@@ -97,10 +98,11 @@ export default function LoginPage() {
             <div style={styles.inputGroup}>
               <label style={styles.modalLabel}>Domain</label>
               <input
-                style={styles.modalInput}
-                value={winDomain}
-                onChange={(e) => setWinDomain(e.target.value)}
-                placeholder="CPPA"
+                style={{ ...styles.modalInput, ...styles.readOnlyInput }}
+                value={WIN_DOMAIN}
+                readOnly
+                tabIndex={-1}
+                title="Domain is locked to CPPA"
               />
             </div>
 
@@ -180,6 +182,13 @@ const styles = {
     transition: 'border-color 0.2s',
     width: '100%',
     boxSizing: 'border-box',
+  },
+  readOnlyInput: {
+    color: '#94a3b8',
+    background: '#161b26',
+    borderColor: '#252f42',
+    cursor: 'not-allowed',
+    userSelect: 'none',
   },
   eyeBtn: {
     position: 'absolute',

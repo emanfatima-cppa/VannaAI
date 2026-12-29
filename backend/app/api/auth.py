@@ -31,25 +31,77 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()):
 
 
 from pydantic import BaseModel
+from typing import Optional
 
 class WindowsLoginRequest(BaseModel):
     username: str
-    password: str
-    domain: str = "."
+    encrypted_password: Optional[str] = None
+    key_id: Optional[str] = None
+    domain: str = "CPPA"
+
+
+@router.get("/public-key")
+async def get_auth_public_key(response: Response):
+    """Return the RSA public key used by the frontend to encrypt login passwords."""
+    from app.core.payload_crypto import get_public_key_info
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    return get_public_key_info()
+
 
 @router.post("/windows-login")
 async def windows_login(req: WindowsLoginRequest):
+    from app.core.payload_crypto import decrypt_password, get_current_key_id
     from app.core.security import verify_windows_credentials_with_error
     from app.db.auth_db import upsert_db_user
 
-    if not req.username or not req.username.strip() or not req.password:
+    raw_username = (req.username or "").strip()
+    if not raw_username:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect Windows username or password",
+        )
+
+    if not req.domain or req.domain.strip().upper() != "CPPA":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only CPPA domain is allowed.",
+        )
+
+    if "\\" in raw_username and raw_username.split("\\", 1)[0].strip().upper() != "CPPA":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only CPPA domain is allowed.",
+        )
+
+    if not req.encrypted_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Encrypted password payload is required.",
+        )
+
+    if req.key_id and req.key_id != get_current_key_id():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Encryption key expired. Please retry login.",
+        )
+
+    try:
+        plain_password = decrypt_password(req.encrypted_password)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid encrypted password payload. Please retry login.",
+        )
+
+    if not plain_password:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect Windows username or password",
         )
 
     auth_info, win_error = verify_windows_credentials_with_error(
-        req.username, req.password, req.domain
+        raw_username, plain_password, "CPPA"
     )
 
     if not auth_info:
@@ -125,11 +177,16 @@ async def sso_login(request: Request, response: Response):
 
     # Always set/refresh sso_session cookie
     if new_session_id:
+        is_https = (
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto", "").lower() == "https"
+        )
         response.set_cookie(
             key="sso_session",
             value=new_session_id,
             max_age=30,
             httponly=True,
+            secure=is_https,
             samesite="lax",
             path="/api/auth/sso",
         )
@@ -150,7 +207,14 @@ async def sso_login(request: Request, response: Response):
             headers={"WWW-Authenticate": "Negotiate"},
         )
 
-    # Handshake Complete -> Save/Update in PostgreSQL DB & return JWT Token
+    # Handshake Complete -> Enforce CPPA domain, save/update in PostgreSQL DB & return JWT Token
+    resolved_domain = (user_info.get("domain") or "").strip().upper()
+    if resolved_domain != "CPPA":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only CPPA domain accounts are allowed.",
+        )
+
     clean_username = user_info["username"].strip().lower()
     if "\\" in clean_username:
         _, clean_username = clean_username.split("\\", 1)
